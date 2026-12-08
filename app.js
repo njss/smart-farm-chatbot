@@ -8,7 +8,7 @@
   const T = {
     en: {
       tagline: "Farm advice from live sensor data", farm: "Farm", crop: "Crop", live: "Live sensors",
-      connecting: "connecting…", online: "live", offline: "offline", manual_mode: "manual values",
+      connecting: "connecting…", online: "live", offline: "offline", manual_mode: "manual values", demo: "live demo farm",
       soil_moisture: "Soil moisture", air_temperature: "Air temperature", air_humidity: "Air humidity",
       soil_temperature: "Soil temperature", light: "Light", rainfall: "Rainfall", pump: "Pump",
       toggle_pump: "Toggle pump", manual: "No sensors? Enter values by hand", use_values: "Use these values",
@@ -21,7 +21,7 @@
     },
     sw: {
       tagline: "Ushauri wa shamba kutoka data ya vihisi", farm: "Shamba", crop: "Zao", live: "Vihisi hai",
-      connecting: "inaunganisha…", online: "hai", offline: "nje ya mtandao", manual_mode: "thamani za mkono",
+      connecting: "inaunganisha…", online: "hai", offline: "nje ya mtandao", manual_mode: "thamani za mkono", demo: "shamba la mfano hai",
       soil_moisture: "Unyevu wa udongo", air_temperature: "Joto la hewa", air_humidity: "Unyevu wa hewa",
       soil_temperature: "Joto la udongo", light: "Mwanga", rainfall: "Mvua", pump: "Pampu",
       toggle_pump: "Washa/zima pampu", manual: "Huna vihisi? Weka thamani kwa mkono", use_values: "Tumia thamani hizi",
@@ -70,7 +70,7 @@
   function setConn(state) {
     connState = state;
     const el = $("#conn");
-    el.className = "pill " + (state === "online" ? "on" : state === "manual" ? "warn" : "off");
+    el.className = "pill " + (state === "online" || state === "demo" ? "on" : state === "manual" ? "warn" : "off");
     el.textContent = state === "manual" ? t("manual_mode") : t(state);
   }
 
@@ -109,18 +109,27 @@
     }, 400);
   }
 
+  // Same farm as the digital twin: if no simulator or kit is publishing, one open browser (twin or
+  // chatbot) simulates the farm and publishes it to the broker (farmsim.js), so both apps match.
+  function onReading(r) {
+    if (manual) return;
+    reading = r;
+    show(reading);
+    refreshFindings();
+  }
+  const sim = new FarmSim({ app: "chat", onStatus: (st) => { if (!manual) setConn(st === "live" ? "online" : "demo"); } });
+
   function connect() {
     if (client) client.end(true);
     setConn("connecting");
-    client = mqtt.connect(cfg.brokerUrl, { clientId: "chat-" + Math.random().toString(16).slice(2, 10), reconnectPeriod: 4000, connectTimeout: 8000 });
-    client.on("connect", () => { setConn("online"); client.subscribe(topic("telemetry")); });
-    client.on("close", () => { if (!manual) setConn("offline"); });
-    client.on("message", (_topic, buf) => {
-      if (manual) return;
-      try { reading = JSON.parse(buf.toString()); } catch { return; }
-      show(reading);
-      refreshFindings();
+    const c = client = mqtt.connect(cfg.brokerUrl, { clientId: "chat-" + Math.random().toString(16).slice(2, 10), reconnectPeriod: 4000, connectTimeout: 8000 });
+    c.on("connect", () => { if (!manual && !sim.status) setConn("online"); });
+    c.on("close", () => { if (!manual && !sim.hosting) setConn("offline"); });
+    c.on("message", (t, buf, packet) => {
+      if (manual || !sim.handle(t, buf, packet)) return;
+      try { onReading(JSON.parse(buf.toString())); } catch { /* ignore bad payloads */ }
     });
+    sim.attach(c, topic, onReading);
   }
 
   async function post(body) {
@@ -163,7 +172,9 @@
   farmInput.addEventListener("change", () => { manual = false; reading = null; connect(); });
   $("#pumpBtn").addEventListener("click", () => {
     if (!client || !reading) return;
-    client.publish(topic("cmd/pump"), JSON.stringify({ state: reading.pump === "on" ? "off" : "on" }));
+    const next = reading.pump === "on" ? "off" : "on";
+    if (!client.connected) return sim.command("pump", next);
+    client.publish(topic("cmd/pump"), JSON.stringify({ state: next }));
   });
   $("#manualForm").addEventListener("submit", (e) => {
     e.preventDefault();

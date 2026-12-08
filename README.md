@@ -11,6 +11,8 @@ A web chatbot that advises a farmer **from live sensor data**, in **English or S
 
 Also included: manual input when no sensors are connected, a pump on/off button, and quick-question buttons.
 
+**Same farm as the digital twin.** The chatbot and the twin read the same MQTT topics. If no simulator or sensor kit is publishing for the farm, one open browser (twin or chatbot) becomes the shared demo simulator (`farmsim.js`, identical in both repos) and publishes the readings, so both apps always show the same values. A real simulator or kit always takes priority.
+
 ## Run locally (Python only)
 
 ```bash
